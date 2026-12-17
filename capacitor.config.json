@@ -1,0 +1,8 @@
+{
+  "appId": "com.amz.player",
+  "appName": "AMZ Player",
+  "webDir": "www",
+  "backgroundColor": "#000000",
+  "android": { "backgroundColor": "#000000", "allowMixedContent": true },
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}
