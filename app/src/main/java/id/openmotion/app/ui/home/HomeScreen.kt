@@ -130,7 +130,7 @@ private val Templates = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun HomeScreen(vm: HomeViewModel, onOpen: (String) -> Unit) {
+fun HomeScreen(vm: HomeViewModel, onImport: () -> Unit, onOpen: (String) -> Unit) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
@@ -149,7 +149,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (String) -> Unit) {
         contentWindowInsets = WindowInsets(0),
         floatingActionButton = {
           androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.End) {
-            ImportButtons(vm, onOpen)
+            androidx.compose.material3.Button(onClick = onImport, modifier = Modifier.padding(bottom = 8.dp)) { Text("Impor preset") }
             ExtendedFloatingActionButton(
                 onClick = { showNew = true },
                 containerColor = Accent, contentColor = Bg,

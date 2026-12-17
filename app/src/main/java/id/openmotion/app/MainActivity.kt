@@ -2,6 +2,12 @@ package id.openmotion.app
 
 import android.graphics.Color
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import id.openmotion.app.ui.home.ImportScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -39,6 +45,20 @@ import id.openmotion.app.ui.theme.OpenMotionTheme
 class MainActivity : ComponentActivity() {
     private val vm: HomeViewModel by viewModels()
 
+    private val incoming = mutableStateOf<Uri?>(null)
+
+    @Suppress("DEPRECATION")
+    private fun uriOf(i: Intent): Uri? = when (i.action) {
+        Intent.ACTION_VIEW -> i.data
+        Intent.ACTION_SEND -> i.getParcelableExtra(Intent.EXTRA_STREAM)
+        else -> null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        incoming.value = uriOf(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -47,13 +67,22 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
-        setContent { OpenMotionTheme { OpenMotionApp(vm) } }
+        if (savedInstanceState == null) incoming.value = uriOf(intent)
+        setContent { OpenMotionTheme { OpenMotionApp(vm, incoming.value) { incoming.value = null } } }
     }
 }
 
 @Composable
-private fun OpenMotionApp(vm: HomeViewModel) {
+private fun OpenMotionApp(vm: HomeViewModel, incoming: Uri?, onHandled: () -> Unit) {
     val nav = rememberNavController()
+    val ctx = LocalContext.current
+    val ready by vm.loaded.collectAsStateWithLifecycle()
+    LaunchedEffect(incoming, ready) {
+        if (incoming != null && ready) {
+            vm.importXml(incoming, { nav.navigate("editor/$it") }) { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+            onHandled()
+        }
+    }
     NavHost(
         navController = nav,
         startDestination = "home",
@@ -64,7 +93,10 @@ private fun OpenMotionApp(vm: HomeViewModel) {
         popExitTransition = { slideOutHorizontally { it / 5 } + fadeOut() }
     ) {
         composable("home") {
-            HomeScreen(vm) { id -> nav.navigate("editor/$id") }
+            HomeScreen(vm, { nav.navigate("import") }) { id -> nav.navigate("editor/$id") }
+        }
+        composable("import") {
+            ImportScreen(vm, { nav.popBackStack() }) { id -> nav.navigate("editor/$id") { popUpTo("home") } }
         }
         composable("editor/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
             val id = entry.arguments?.getString("id").orEmpty()

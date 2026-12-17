@@ -118,7 +118,16 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             Toast.makeText(ctx, if (ok) "XML tersimpan" else "Gagal ekspor", Toast.LENGTH_SHORT).show()
         }
     }
-    fun change(s: Scene) { scene = s; File(dir, "${project.id}.xml").writeText(SceneXml.write(s)) }
+    var dirty by remember { mutableStateOf(false) }
+    fun change(s: Scene) { scene = s; dirty = true }
+    fun save() { if (dirty) { File(dir, "${project.id}.xml").writeText(SceneXml.write(scene)); dirty = false } }
+    LaunchedEffect(scene) {
+        if (!dirty) return@LaunchedEffect
+        kotlinx.coroutines.delay(500)
+        val s = scene
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { File(dir, "${project.id}.xml").writeText(SceneXml.write(s)) }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { save() } }
     fun add(type: String) {
         val l = Layer(type, if (type == "text") "Teks" else "Bentuk", 0, scene.durationMs,
             color = if (type == "text") 0xFFFFFFFF else 0xFF57E6C1, text = if (type == "text") "Teks baru" else "")
@@ -169,19 +178,15 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             }
         }
 
-        Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { playing = !playing }) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Putar", tint = Accent)
-            }
-            Text(fmt(timeMs), color = TextMain, fontSize = 12.sp)
-            Slider(value = timeMs.coerceIn(0f, duration), onValueChange = { timeMs = it }, valueRange = 0f..duration, modifier = Modifier.weight(1f))
-        }
+        Transport(playing, duration, { timeMs }, { playing = !playing }) { timeMs = it }
 
         Column(Modifier.fillMaxWidth().height(120.dp).verticalScroll(rememberScrollState())) {
             scene.layers.forEachIndexed { i, l ->
                 Row(Modifier.fillMaxWidth().background(if (i == sel) Panel2 else Bg).clickable { sel = i }.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     Text(l.label, Modifier.width(96.dp), color = TextMain, maxLines = 1, fontSize = 12.sp)
-                    Canvas(Modifier.weight(1f).height(18.dp)) {
+                    Canvas(Modifier.weight(1f).height(18.dp).pointerInput(duration) {
+                        detectTapGestures { sel = i; timeMs = (it.x / size.width * duration).coerceIn(0f, duration) }
+                    }) {
                         val x = size.width * (l.start / duration).coerceIn(0f, 1f)
                         val end = size.width * (l.end / duration).coerceIn(0f, 1f)
                         drawRoundRect(Accent.copy(alpha = 0.6f), Offset(x, 0f), Size((end - x).coerceAtLeast(0f), size.height), CornerRadius(8f))
@@ -196,7 +201,7 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
             scene.layers.getOrNull(sel)?.let { l ->
                 @Composable
                 fun prop(name: String, key: String, def: List<Float>, range: ClosedFloatingPointRange<Float>, axis: Int = 0) {
-                    val cur = l.value(key, timeMs, def)
+                    val cur = l.value(key, if (playing) l.start.toFloat() else timeMs, def)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(name, Modifier.width(64.dp), color = Muted, fontSize = 12.sp)
                         // Mengubah nilai mengganti keyframe properti ini dengan nilai tetap
@@ -228,6 +233,15 @@ fun EditorScreen(project: Project, onBack: () -> Unit) {
                 }) { Text("Hapus layer") }
             }
         }
+    }
+}
+
+@Composable
+private fun Transport(playing: Boolean, duration: Float, time: () -> Float, onPlay: () -> Unit, onSeek: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onPlay) { Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Putar", tint = Accent) }
+        Text(fmt(time()), color = TextMain, fontSize = 12.sp)
+        Slider(value = time().coerceIn(0f, duration), onValueChange = onSeek, valueRange = 0f..duration, modifier = Modifier.weight(1f))
     }
 }
 
