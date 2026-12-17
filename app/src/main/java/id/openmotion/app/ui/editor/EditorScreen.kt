@@ -75,7 +75,17 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.withFrameMillis
-import id.openmotion.app.data.Project
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.drawscope.withTransform
+import id.openmotion.app.data.*
+import java.io.File
 import id.openmotion.app.ui.theme.Accent
 import id.openmotion.app.ui.theme.Bg
 import id.openmotion.app.ui.theme.Cyan
@@ -88,178 +98,135 @@ import id.openmotion.app.ui.theme.Purple
 import id.openmotion.app.ui.theme.TextMain
 import kotlinx.coroutines.launch
 
-private data class Tool(val icon: ImageVector, val label: String)
-
-private val Tools = listOf(
-    Tool(Icons.Rounded.Layers, "Layer"),
-    Tool(Icons.Rounded.AutoAwesome, "Efek"),
-    Tool(Icons.Rounded.OpenWith, "Transform"),
-    Tool(Icons.Rounded.TextFields, "Teks"),
-    Tool(Icons.Rounded.MusicNote, "Audio"),
-    Tool(Icons.Rounded.ShowChart, "Kurva")
-)
-
-/**
- * Kerangka editor native. Preview (Canvas) dan timeline di sini adalah placeholder
- * yang nanti diganti renderer OpenGL ES + model layer/keyframe sungguhan.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(project: Project, onBack: () -> Unit) {
-    val snack = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val dir = remember { File(ctx.filesDir, "scenes").apply { mkdirs() } }
+    var scene by remember {
+        val f = listOf("${project.id}.xml", "${project.id}.orig.xml").map { File(dir, it) }.firstOrNull { it.exists() }
+        val loaded = f?.let { runCatching { it.inputStream().buffered().use(SceneXml::parse) }.getOrNull() }
+        mutableStateOf(loaded ?: Scene(project.name, project.width, project.height, project.fps, project.durationMs, emptyList()))
+    }
+    var sel by remember { mutableIntStateOf(-1) }
     var playing by remember { mutableStateOf(false) }
     var timeMs by remember { mutableFloatStateOf(0f) }
-    val duration = project.durationMs.toFloat()
+    val duration = scene.durationMs.toFloat()
+    val measurer = rememberTextMeasurer()
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/xml")) { uri ->
+        if (uri != null) {
+            val ok = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(SceneXml.write(scene).toByteArray()) } }.isSuccess
+            Toast.makeText(ctx, if (ok) "XML tersimpan" else "Gagal ekspor", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun change(s: Scene) { scene = s; File(dir, "${project.id}.xml").writeText(SceneXml.write(s)) }
+    fun add(type: String) {
+        val l = Layer(type, if (type == "text") "Teks" else "Bentuk", 0, scene.durationMs,
+            color = if (type == "text") 0xFFFFFFFF else 0xFF57E6C1, text = if (type == "text") "Teks baru" else "")
+        change(scene.copy(layers = scene.layers + l)); sel = scene.layers.lastIndex
+    }
 
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         var last = withFrameMillis { it }
         while (true) {
             val now = withFrameMillis { it }
-            timeMs += (now - last)
+            timeMs = (timeMs + (now - last)) % duration
             last = now
-            if (timeMs >= duration) timeMs = 0f
         }
     }
 
-    fun soon(what: String) = scope.launch {
-        snack.currentSnackbarData?.dismiss()
-        snack.showSnackbar("$what: segera hadir di tahap berikutnya")
-    }
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        Row(Modifier.fillMaxWidth().background(Panel).statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = TextMain) }
+            Text(project.name, Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1)
+            TextButton(onClick = { export.launch("${project.name}.xml") }) { Text("Ekspor XML", color = Accent) }
+        }
 
-    Scaffold(
-        containerColor = Bg,
-        contentWindowInsets = WindowInsets(0),
-        snackbarHost = { SnackbarHost(snack, Modifier.navigationBarsPadding().padding(bottom = 72.dp)) }
-    ) { _ ->
-        Column(Modifier.fillMaxSize()) {
-            // top bar
-            Row(Modifier.fillMaxWidth().background(Panel).statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = TextMain) }
-                Column(Modifier.weight(1f)) {
-                    Text(project.name, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text("${project.width}×${project.height} · ${project.fps}fps", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-                Box(
-                    Modifier.padding(end = 8.dp).clip(RoundedCornerShape(12.dp)).background(Accent)
-                        .clickable { soon("Export") }.padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.IosShare, null, Modifier.size(18.dp), tint = Bg)
-                        Text("  Export", color = Bg, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // preview
-            Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0A0C14))) {
-                Canvas(Modifier.fillMaxSize().padding(14.dp)) {
-                    val ar = project.width.toFloat() / project.height
-                    var w = size.width
-                    var h = w / ar
-                    if (h > size.height) { h = size.height; w = h * ar }
-                    val tl = Offset((size.width - w) / 2, (size.height - h) / 2)
-                    val center = Offset(tl.x + w / 2, tl.y + h / 2)
-                    val t = timeMs / 1000f
-                    clipRect(tl.x, tl.y, tl.x + w, tl.y + h) {
-                        drawRect(Brush.linearGradient(listOf(Color(0xFF1B2040), Color(0xFF0E1224)), start = tl, end = tl + Offset(w, h)), tl, Size(w, h))
-                        drawLine(Line, Offset(center.x, tl.y), Offset(center.x, tl.y + h), 1.dp.toPx())
-                        drawLine(Line, Offset(tl.x, center.y), Offset(tl.x + w, center.y), 1.dp.toPx())
-                        val s = minOf(w, h) * 0.28f
-                        rotate(t * 90f, pivot = center) {
-                            drawRoundRect(Accent, Offset(center.x - s / 2, center.y - s / 2), Size(s, s), CornerRadius(s * 0.18f), style = Stroke(3.dp.toPx()))
+        Canvas(Modifier.weight(1f).fillMaxWidth().padding(12.dp)) {
+            val k = minOf(size.width / scene.width, size.height / scene.height)
+            val tl = Offset((size.width - scene.width * k) / 2, (size.height - scene.height * k) / 2)
+            val frame = Size(scene.width * k, scene.height * k)
+            drawRect(Color.Black, tl, frame)
+            clipRect(tl.x, tl.y, tl.x + frame.width, tl.y + frame.height) {
+                scene.layers.filter { timeMs >= it.start && timeMs <= it.end && (it.type == "shape" || it.type == "text") }.forEach { l ->
+                    val pos = l.value("location", timeMs, listOf(scene.width / 2f, scene.height / 2f))
+                    val sc = l.value("scale", timeMs, listOf(1f, 1f))
+                    val rot = l.value("rotation", timeMs, listOf(0f))[0]
+                    val alpha = l.value("opacity", timeMs, listOf(1f))[0].coerceIn(0f, 1f)
+                    val c = Offset(tl.x + pos[0] * k, tl.y + pos.getOrElse(1) { 0f } * k)
+                    val color = Color(l.color.toInt()).let { it.copy(alpha = it.alpha * alpha) }
+                    withTransform({ rotate(rot, c); scale(sc[0], sc.getOrElse(1) { sc[0] }, c) }) {
+                        if (l.type == "text") {
+                            val t = measurer.measure(l.text, TextStyle(color = color, fontSize = (80 * k).toSp()))
+                            drawText(t, topLeft = Offset(c.x - t.size.width / 2, c.y - t.size.height / 2))
+                        } else {
+                            val d = l.value("size", timeMs, listOf(300f, 300f))
+                            val s = Size(d[0] * k, d.getOrElse(1) { d[0] } * k)
+                            drawRect(color, Offset(c.x - s.width / 2, c.y - s.height / 2), s)
                         }
-                        val px = tl.x + (t * 1000f / duration) * w
-                        drawCircle(Purple, 8.dp.toPx(), Offset(px, tl.y + h * 0.82f))
-                    }
-                    drawRect(Accent.copy(alpha = 0.7f), tl, Size(w, h), style = Stroke(1.dp.toPx()))
-                }
-                Text("Preview native · renderer OpenGL menyusul", color = Muted, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp))
-            }
-
-            // transport
-            Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { playing = !playing }) {
-                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Jeda" else "Putar", tint = Accent, modifier = Modifier.size(30.dp))
-                }
-                Text(fmt(timeMs) + " / " + fmt(duration), color = TextMain, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(112.dp))
-                Slider(
-                    value = timeMs, onValueChange = { timeMs = it }, valueRange = 0f..duration,
-                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Line),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Timeline(duration, timeMs) { timeMs = it }
-
-            // toolbar
-            LazyRow(
-                Modifier.fillMaxWidth().background(Panel).navigationBarsPadding(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(Tools) { tool ->
-                    Column(
-                        Modifier.clip(RoundedCornerShape(12.dp)).clickable { soon(tool.label) }.padding(horizontal = 14.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(tool.icon, tool.label, tint = TextMain)
-                        Text(tool.label, color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun Timeline(durationMs: Float, timeMs: Float, onSeek: (Float) -> Unit) {
-    val density = LocalDensity.current
-    val pxPerSec = with(density) { 72.dp.toPx() }
-    val totalWidth = ((durationMs / 1000f) * 72).dp + 56.dp
-    val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(color = Muted, fontSize = 10.sp)
-    val clipStyle = TextStyle(color = Bg, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { playing = !playing }) {
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Putar", tint = Accent)
+            }
+            Text(fmt(timeMs), color = TextMain, fontSize = 12.sp)
+            Slider(value = timeMs.coerceIn(0f, duration), onValueChange = { timeMs = it }, valueRange = 0f..duration, modifier = Modifier.weight(1f))
+        }
 
-    Box(Modifier.fillMaxWidth().height(148.dp).background(Color(0xFF0D0F19)).horizontalScroll(rememberScrollState())) {
-        Canvas(
-            Modifier.width(totalWidth).height(148.dp).pointerInput(durationMs) {
-                detectTapGestures { off -> onSeek((off.x / pxPerSec * 1000f).coerceIn(0f, durationMs)) }
+        Column(Modifier.fillMaxWidth().height(120.dp).verticalScroll(rememberScrollState())) {
+            scene.layers.forEachIndexed { i, l ->
+                Row(Modifier.fillMaxWidth().background(if (i == sel) Panel2 else Bg).clickable { sel = i }.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text(l.label, Modifier.width(96.dp), color = TextMain, maxLines = 1, fontSize = 12.sp)
+                    Canvas(Modifier.weight(1f).height(18.dp)) {
+                        val x = size.width * (l.start / duration).coerceIn(0f, 1f)
+                        val end = size.width * (l.end / duration).coerceIn(0f, 1f)
+                        drawRoundRect(Accent.copy(alpha = 0.6f), Offset(x, 0f), Size((end - x).coerceAtLeast(0f), size.height), CornerRadius(8f))
+                        val px = size.width * timeMs / duration
+                        drawLine(Color.White, Offset(px, 0f), Offset(px, size.height), 3f)
+                    }
+                }
             }
-        ) {
-            val secs = (durationMs / 1000f).toInt()
-            // ruler
-            for (s in 0..secs) {
-                val x = s * pxPerSec
-                drawLine(Line, Offset(x, 14.dp.toPx()), Offset(x, 22.dp.toPx()), 1.dp.toPx())
-                drawText(measurer, "${s}s", Offset(x + 3.dp.toPx(), 0f), labelStyle)
-                if (s < secs) drawLine(Line.copy(alpha = 0.5f), Offset(x + pxPerSec / 2, 18.dp.toPx()), Offset(x + pxPerSec / 2, 22.dp.toPx()), 1.dp.toPx())
+        }
+
+        Column(Modifier.fillMaxWidth().background(Panel).navigationBarsPadding().padding(horizontal = 12.dp)) {
+            scene.layers.getOrNull(sel)?.let { l ->
+                @Composable
+                fun prop(name: String, key: String, def: List<Float>, range: ClosedFloatingPointRange<Float>, axis: Int = 0) {
+                    val cur = l.value(key, timeMs, def)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.width(64.dp), color = Muted, fontSize = 12.sp)
+                        // Mengubah nilai mengganti keyframe properti ini dengan nilai tetap
+                        Slider(value = cur.getOrElse(axis) { def[0] }.coerceIn(range), valueRange = range, modifier = Modifier.height(30.dp),
+                            onValueChange = { v ->
+                                val next = cur.toMutableList()
+                                while (next.size <= axis) next.add(def.getOrElse(next.size) { 0f })
+                                next[axis] = v
+                                if (key == "scale") { next.clear(); next.add(v); next.add(v) }
+                                change(scene.copy(layers = scene.layers.mapIndexed { i, o -> if (i == sel) o.copy(props = o.props + (key to listOf(Kf(0f, next)))) else o }))
+                            })
+                    }
+                }
+                val center = listOf(scene.width / 2f, scene.height / 2f)
+                prop("X", "location", center, 0f..scene.width.toFloat())
+                prop("Y", "location", center, 0f..scene.height.toFloat(), 1)
+                prop("Skala", "scale", listOf(1f, 1f), 0.05f..5f)
+                prop("Rotasi", "rotation", listOf(0f), -180f..180f)
+                prop("Opasitas", "opacity", listOf(1f), 0f..1f)
+                if (l.type == "text") OutlinedTextField(l.text, { t ->
+                    change(scene.copy(layers = scene.layers.mapIndexed { i, o -> if (i == sel) o.copy(text = t) else o }))
+                }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
-            // contoh klip (placeholder)
-            val rowH = 30.dp.toPx()
-            val top = 30.dp.toPx()
-            val gap = 8.dp.toPx()
-            data class C(val row: Int, val from: Float, val to: Float, val color: Color, val label: String)
-            val clips = listOf(
-                C(0, 0f, 0.45f, Accent, "Video 1"), C(0, 0.5f, 1f, Purple, "Video 2"),
-                C(1, 0.1f, 0.7f, Cyan, "Teks"), C(2, 0f, 1f, Orange.copy(alpha = 0.85f), "Audio")
-            )
-            clips.forEach { c ->
-                val x1 = c.from * secs * pxPerSec
-                val x2 = c.to * secs * pxPerSec
-                val y = top + c.row * (rowH + gap)
-                drawRoundRect(c.color, Offset(x1, y), Size(x2 - x1 - 2.dp.toPx(), rowH), CornerRadius(8.dp.toPx()))
-                drawText(measurer, c.label, Offset(x1 + 8.dp.toPx(), y + 8.dp.toPx()), clipStyle)
+            Row {
+                TextButton(onClick = { add("shape") }) { Text("+ Bentuk") }
+                TextButton(onClick = { add("text") }) { Text("+ Teks") }
+                if (sel in scene.layers.indices) TextButton(onClick = {
+                    change(scene.copy(layers = scene.layers.filterIndexed { i, _ -> i != sel })); sel = -1
+                }) { Text("Hapus layer") }
             }
-            // playhead
-            val px = timeMs / 1000f * pxPerSec
-            drawLine(Color.White, Offset(px, 0f), Offset(px, size.height), 2.dp.toPx())
-            val head = Path().apply {
-                moveTo(px - 6.dp.toPx(), 0f); lineTo(px + 6.dp.toPx(), 0f); lineTo(px, 9.dp.toPx()); close()
-            }
-            drawPath(head, Color.White)
         }
     }
 }

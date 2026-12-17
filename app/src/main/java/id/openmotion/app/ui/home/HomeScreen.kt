@@ -148,6 +148,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (String) -> Unit) {
         containerColor = Bg,
         contentWindowInsets = WindowInsets(0),
         floatingActionButton = {
+          androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.End) {
+            ImportButtons(vm, onOpen)
             ExtendedFloatingActionButton(
                 onClick = { showNew = true },
                 containerColor = Accent, contentColor = Bg,
@@ -155,6 +157,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (String) -> Unit) {
                 text = { Text("Proyek baru", fontWeight = FontWeight.Bold) },
                 modifier = Modifier.navigationBarsPadding()
             )
+          }
         }
     ) { _ ->
         BoxWithConstraints(Modifier.fillMaxSize()) {

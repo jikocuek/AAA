@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.io.File
+import android.net.Uri
+import id.openmotion.app.data.SceneXml
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class SortMode(val label: String) { RECENT("Terbaru"), NAME("Nama"), CREATED("Dibuat") }
 
@@ -73,11 +78,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun duplicate(id: String) {
         val src = _all.value.firstOrNull { it.id == id } ?: return
         val now = System.currentTimeMillis()
-        _all.value = _all.value + src.copy(id = UUID.randomUUID().toString(), name = src.name + " (salinan)", createdAt = now, updatedAt = now)
+        val newId = UUID.randomUUID().toString()
+        val dir = File(getApplication<Application>().filesDir, "scenes")
+        listOf(".xml", ".orig.xml").forEach { x -> File(dir, id + x).takeIf { it.exists() }?.copyTo(File(dir, newId + x)) }
+        _all.value = _all.value + src.copy(id = newId, name = src.name + " (salinan)", createdAt = now, updatedAt = now)
         persist()
     }
 
     fun delete(id: String) {
+        val dir = File(getApplication<Application>().filesDir, "scenes")
+        File(dir, "$id.xml").delete(); File(dir, "$id.orig.xml").delete()
         _all.value = _all.value.filterNot { it.id == id }
         persist()
     }
@@ -85,6 +95,33 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun touch(id: String) {
         _all.value = _all.value.map { if (it.id == id) it.copy(updatedAt = System.currentTimeMillis()) else it }
         persist()
+    }
+
+    /** Impor XML: hasil = id proyek, atau pesan gagal. */
+    fun importXml(uri: Uri, onDone: (String) -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val id = UUID.randomUUID().toString()
+                val scene = withContext(Dispatchers.IO) {
+                    val dir = File(app.filesDir, "scenes").apply { mkdirs() }
+                    val orig = File(dir, "$id.orig.xml")
+                    app.contentResolver.openInputStream(uri)!!.use { i -> orig.outputStream().use { i.copyTo(it) } }
+                    try {
+                        orig.inputStream().buffered().use { SceneXml.parse(it) }
+                    } catch (e: Exception) {
+                        orig.delete()
+                        throw e
+                    }
+                }
+                val now = System.currentTimeMillis()
+                _all.value = _all.value + Project(id, scene.title, scene.width, scene.height, scene.fps, scene.durationMs, now, now)
+                persist()
+                onDone(id)
+            } catch (e: Exception) {
+                onError("Gagal impor: ${e.message}")
+            }
+        }
     }
 
     private fun persist() {
